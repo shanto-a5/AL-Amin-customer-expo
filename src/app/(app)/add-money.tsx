@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import * as React from 'react';
 import {
+  AppState,
   Modal,
   Pressable,
   StyleSheet,
@@ -80,6 +81,17 @@ function AddMoneyScreen({ session }: { session: SessionContextValue }): React.JS
 
     return () => clearInterval(timer);
   }, [pendingAddMoney.length, submissionSuccess, session]);
+
+  // Resync on app foreground / wake
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setNowMs(Date.now());
+        void session.refresh();
+      }
+    });
+    return () => sub.remove();
+  }, [session]);
 
   const handleInitiate = async () => {
     setFormError(null);

@@ -8,6 +8,7 @@ import { ApiError, getApiClient } from './api-client';
 import type {
   OfferCategory,
   OfferDto,
+  OperatorDto,
   Role,
   TelecomOperator,
   TransactionDto,
@@ -232,18 +233,42 @@ export class VantaApi {
     return this.client.post('/auth/password-reset/confirm', input, { authenticated: false });
   }
 
+  // ------------------------------------------------------------------ operators
+  operators(params?: {
+    region?: string;
+    includeInactive?: boolean;
+  }): Promise<{ operators: OperatorDto[] }> {
+    return this.client.get('/operators', {
+      authenticated: false,
+      query: {
+        region: params?.region,
+        includeInactive: params?.includeInactive ? 'true' : undefined,
+      },
+    });
+  }
+
+  getOperator(code: string): Promise<{ operator: OperatorDto }> {
+    return this.client.get(`/operators/${encodeURIComponent(code)}`);
+  }
+
   // ------------------------------------------------------------------ offers
   offers(params?: {
-    operator?: TelecomOperator | 'ALL';
+    operator?: string | 'ALL';
+    operatorCode?: string | 'ALL';
     category?: OfferCategory | 'ALL';
     includeInactive?: boolean;
+    includeDeleted?: boolean;
+    search?: string;
   }): Promise<{ offers: OfferDto[] }> {
+    const op = params?.operatorCode || params?.operator;
     return this.client.get('/offers', {
       authenticated: false,
       query: {
-        operator: params?.operator && params.operator !== 'ALL' ? params.operator : undefined,
+        operator: op && op !== 'ALL' ? op : undefined,
         category: params?.category && params.category !== 'ALL' ? params.category : undefined,
         includeInactive: params?.includeInactive ? 'true' : undefined,
+        includeDeleted: params?.includeDeleted ? 'true' : undefined,
+        search: params?.search ? params.search : undefined,
       },
     });
   }
@@ -395,6 +420,7 @@ export class VantaApi {
   // ----------------------------------------------------------------- fcm / fid
   registerFcm(input: {
     fid: string;
+    fcmToken?: string | null;
     platform?: 'android' | 'ios' | 'web';
     appPackage?: string;
     appType?: 'customer' | 'admin';

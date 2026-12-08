@@ -29,10 +29,13 @@ import {
   baseFontFamily,
   colors,
   formatBdt,
+  OPERATORS,
   OPERATOR_LIST,
+  OPERATOR_LOGOS,
   radius,
   type,
   type OperatorCode,
+  type OperatorMeta,
 } from '@/theme/tokens';
 import { formatCountdown } from '@/utils/countdown';
 
@@ -66,10 +69,10 @@ function CustomerHomeScreen({ session }: { session: SessionContextValue }): Reac
 
   const [balanceVisible, setBalanceVisible] = React.useState(true);
   const [popularOffers, setPopularOffers] = React.useState<OfferDto[]>([]);
+  const [operatorList, setOperatorList] = React.useState<OperatorMeta[]>(OPERATOR_LIST);
   const [loadingOffers, setLoadingOffers] = React.useState(true);
 
   const [nowMs, setNowMs] = React.useState(() => Date.now());
-  
   const [refreshing, setRefreshing] = React.useState(false);
 
   const loadOffers = React.useCallback(async () => {
@@ -83,19 +86,63 @@ function CustomerHomeScreen({ session }: { session: SessionContextValue }): Reac
     }
   }, []);
 
+  const loadOperators = React.useCallback(async () => {
+    try {
+      const res = await vantaApi.operators();
+      if (res.operators && res.operators.length > 0) {
+        const activeOps = res.operators.filter((o) => o.isActive);
+        if (activeOps.length > 0) {
+          const mapped: OperatorMeta[] = activeOps.map((op) => {
+            const builtin = OPERATORS[op.code as OperatorCode];
+            return {
+              code: op.code,
+              name: op.name,
+              bnName: builtin?.bnName || op.name,
+              shortLabel: op.code,
+              symbolLabel: op.code.slice(0, 2),
+              color: op.brandColor || builtin?.color || '#00C8FF',
+              softBg: `${op.brandColor || builtin?.color || '#00C8FF'}22`,
+              prefixes: op.prefixes || builtin?.prefixes || [],
+              tagline: op.region ? `${op.region} Network` : (builtin?.tagline || `${op.code} network`),
+              logo: op.logoUrl ? { uri: op.logoUrl } : (builtin?.logo || OPERATOR_LOGOS.GP),
+            };
+          });
+          setOperatorList(mapped);
+        }
+      }
+    } catch {
+      // Keep existing operators if offline
+    }
+  }, []);
+
   React.useEffect(() => {
     let mounted = true;
-    vantaApi
-      .offers()
-      .then((res) => {
-        if (mounted) setPopularOffers(selectPopularOffers(res.offers));
-      })
-      .catch(() => {
-        // Keep existing offers if offline
-      })
-      .finally(() => {
-        if (mounted) setLoadingOffers(false);
-      });
+    Promise.all([vantaApi.offers().catch(() => null), vantaApi.operators().catch(() => null)]).then(([offRes, opRes]) => {
+      if (!mounted) return;
+      if (offRes?.offers) setPopularOffers(selectPopularOffers(offRes.offers));
+      if (opRes?.operators && opRes.operators.length > 0) {
+        const activeOps = opRes.operators.filter((o) => o.isActive);
+        if (activeOps.length > 0) {
+          const mapped: OperatorMeta[] = activeOps.map((op) => {
+            const builtin = OPERATORS[op.code as OperatorCode];
+            return {
+              code: op.code,
+              name: op.name,
+              bnName: builtin?.bnName || op.name,
+              shortLabel: op.code,
+              symbolLabel: op.code.slice(0, 2),
+              color: op.brandColor || builtin?.color || '#00C8FF',
+              softBg: `${op.brandColor || builtin?.color || '#00C8FF'}22`,
+              prefixes: op.prefixes || builtin?.prefixes || [],
+              tagline: op.region ? `${op.region} Network` : (builtin?.tagline || `${op.code} network`),
+              logo: op.logoUrl ? { uri: op.logoUrl } : (builtin?.logo || OPERATOR_LOGOS.GP),
+            };
+          });
+          setOperatorList(mapped);
+        }
+      }
+      setLoadingOffers(false);
+    });
     return () => {
       mounted = false;
     };
@@ -119,24 +166,26 @@ function CustomerHomeScreen({ session }: { session: SessionContextValue }): Reac
     return () => clearInterval(interval);
   }, [pendingAddMoney.length, session]);
 
-  
   const onPullRefresh = React.useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([session.refresh(), loadOffers()]);
+      await Promise.all([session.refresh(), loadOffers(), loadOperators()]);
     } finally {
       setRefreshing(false);
     }
-  }, [session, loadOffers]);
+  }, [session, loadOffers, loadOperators]);
 
-  const navigateToOperator = (code: OperatorCode) => {
+  const navigateToOperator = (code: string) => {
     router.push({ pathname: '/operator/[operatorCode]', params: { operatorCode: code } });
   };
 
-  const pairedOperators = [
-    [OPERATOR_LIST[0], OPERATOR_LIST[1]],
-    [OPERATOR_LIST[2], OPERATOR_LIST[3]],
-  ] as const;
+  const pairedOperators = React.useMemo(() => {
+    const pairs: [OperatorMeta, OperatorMeta | null][] = [];
+    for (let i = 0; i < operatorList.length; i += 2) {
+      pairs.push([operatorList[i], operatorList[i + 1] || null]);
+    }
+    return pairs;
+  }, [operatorList]);
 
   return (
     <Screen
@@ -211,11 +260,15 @@ function CustomerHomeScreen({ session }: { session: SessionContextValue }): Reac
                 onPress={() => navigateToOperator(leftOp.code)}
                 style={styles.operatorHalf}
               />
-              <OperatorTile
-                operator={rightOp}
-                onPress={() => navigateToOperator(rightOp.code)}
-                style={styles.operatorHalf}
-              />
+              {rightOp ? (
+                <OperatorTile
+                  operator={rightOp}
+                  onPress={() => navigateToOperator(rightOp.code)}
+                  style={styles.operatorHalf}
+                />
+              ) : (
+                <View style={[styles.operatorHalf, { opacity: 0 }]} />
+              )}
             </View>
           ))}
         </View>

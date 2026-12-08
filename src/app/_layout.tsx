@@ -9,8 +9,11 @@ import { GlobalProgressLine } from '@/components/global-progress-line';
 import { Button, Card } from '@/components/ui';
 import { useBootGate } from '@/infrastructure/bootstrap';
 import { SessionProvider } from '@/modules/session/session-context';
-import { initFcmManager } from '@/services/fcm-manager';
+import { initFcmManager, registerBackgroundHandler } from '@/services/fcm-manager';
 import { colors, spacing, type } from '@/theme/tokens';
+
+// Top-level registration ensures headless background notifications are processed when app is killed
+registerBackgroundHandler();
 
 export default function RootLayout(): React.JSX.Element {
   const boot = useBootGate();

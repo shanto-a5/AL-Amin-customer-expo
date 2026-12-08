@@ -47,10 +47,11 @@ export const baseFontFamily = Platform.select({
   default: undefined,
 });
 
-export type OperatorCode = 'GP' | 'ROBI' | 'BL' | 'TELETALK';
+export type BuiltinOperatorCode = 'GP' | 'ROBI' | 'BL' | 'TELETALK';
+export type OperatorCode = BuiltinOperatorCode | 'AIRTEL' | 'STC' | 'MOBILY' | 'ZAIN' | (string & {});
 export type GatewayCode = 'BKASH' | 'NAGAD' | 'BANK';
 
-export const OPERATOR_LOGOS: Record<OperatorCode, any> = {
+export const OPERATOR_LOGOS: Record<string, any> = {
   GP: require('../../assets/images/operators/gp.png'),
   ROBI: require('../../assets/images/operators/robi.png'),
   BL: require('../../assets/images/operators/bl.png'),
@@ -70,7 +71,7 @@ export interface OperatorMeta {
   logo: any;
 }
 
-export const OPERATORS: Record<OperatorCode, OperatorMeta> = {
+export const OPERATORS: Record<string, OperatorMeta> = {
   GP: {
     code: 'GP',
     name: 'Grameenphone',

@@ -1,4 +1,4 @@
-const { withAndroidManifest, withMainActivity } = require('@expo/config-plugins');
+const { withAndroidManifest, withMainApplication } = require('@expo/config-plugins');
 
 function withNotificationChannel(config) {
   // 1. Add meta-data to AndroidManifest.xml
@@ -34,17 +34,30 @@ function withNotificationChannel(config) {
     return modConfig;
   });
 
-  // 2. Add channel creation to MainActivity.kt
-  config = withMainActivity(config, (modConfig) => {
+  // 2. Add native channel creation to MainApplication.kt
+  config = withMainApplication(config, (modConfig) => {
     let contents = modConfig.modResults.contents;
+
+    // Ensure required imports exist in MainApplication.kt
+    const imports = [
+      'import android.app.NotificationChannel',
+      'import android.app.NotificationManager',
+      'import android.os.Build',
+    ];
+    for (const imp of imports) {
+      if (!contents.includes(imp)) {
+        contents = contents.replace(/(package\s+[\w.]+)/, `$1\n${imp}`);
+      }
+    }
+
     if (!contents.includes('allpay_default_channel')) {
       const channelCreationCode = `
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-      val notificationManager = getSystemService(android.app.NotificationManager::class.java)
-      val channel = android.app.NotificationChannel(
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val notificationManager = getSystemService(NotificationManager::class.java)
+      val channel = NotificationChannel(
         "allpay_default_channel",
-        "AllPay BD Notifications",
-        android.app.NotificationManager.IMPORTANCE_HIGH
+        "AllPay BD Alerts",
+        NotificationManager.IMPORTANCE_HIGH
       ).apply {
         description = "AllPay BD alerts, transactions, and receipts"
         enableLights(true)
@@ -53,19 +66,15 @@ function withNotificationChannel(config) {
       notificationManager?.createNotificationChannel(channel)
     }
 `;
-      if (contents.includes('super.onCreate(null)')) {
+      if (contents.includes('super.onCreate()')) {
         contents = contents.replace(
-          'super.onCreate(null)',
-          'super.onCreate(null)\n' + channelCreationCode
-        );
-      } else if (contents.includes('super.onCreate(savedInstanceState)')) {
-        contents = contents.replace(
-          'super.onCreate(savedInstanceState)',
-          'super.onCreate(savedInstanceState)\n' + channelCreationCode
+          'super.onCreate()',
+          'super.onCreate()\n' + channelCreationCode
         );
       }
-      modConfig.modResults.contents = contents;
     }
+
+    modConfig.modResults.contents = contents;
     return modConfig;
   });
 

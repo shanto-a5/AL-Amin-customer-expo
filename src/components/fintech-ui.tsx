@@ -274,11 +274,36 @@ export function OperatorTile({
           compact && styles.operatorSymbolCompact,
         ]}
       >
-        <Image
-          source={OPERATOR_LOGOS[operator.code]}
-          style={compact ? styles.operatorLogoCompact : styles.operatorLogo}
-          resizeMode="contain"
-        />
+        {OPERATOR_LOGOS[operator.code] ? (
+          <Image
+            source={OPERATOR_LOGOS[operator.code]}
+            style={compact ? styles.operatorLogoCompact : styles.operatorLogo}
+            resizeMode="contain"
+          />
+        ) : operator.logo && typeof operator.logo === 'object' && 'uri' in operator.logo ? (
+          <Image
+            source={operator.logo}
+            style={compact ? styles.operatorLogoCompact : styles.operatorLogo}
+            resizeMode="contain"
+          />
+        ) : (
+          <View
+            style={[
+              {
+                width: compact ? 30 : 36,
+                height: compact ? 30 : 36,
+                borderRadius: compact ? 8 : 10,
+                backgroundColor: operator.color || '#00C8FF',
+                alignItems: 'center',
+                justifyContent: 'center',
+              },
+            ]}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: compact ? 12 : 14 }}>
+              {(operator.code || 'OP').slice(0, 2)}
+            </Text>
+          </View>
+        )}
       </View>
 
       <View style={styles.operatorCopy}>
@@ -303,6 +328,12 @@ function categoryTagPalette(category: OfferCategory): { bg: string; fg: string; 
       return { bg: 'rgba(255, 147, 62, 0.15)', fg: colors.primary, label: 'Internet' };
     case 'MINUTES':
       return { bg: 'rgba(255, 255, 255, 0.12)', fg: '#FFFFFF', label: 'Minutes' };
+    case 'SMS':
+      return { bg: 'rgba(16, 185, 129, 0.15)', fg: '#10B981', label: 'SMS' };
+    case 'DRIVE':
+      return { bg: 'rgba(236, 72, 153, 0.15)', fg: '#EC4899', label: 'Drive' };
+    case 'SPECIAL':
+      return { bg: 'rgba(168, 85, 247, 0.15)', fg: '#A855F7', label: 'Special' };
     case 'COMBO':
     default:
       return { bg: 'rgba(255, 147, 62, 0.15)', fg: colors.primary, label: 'Combo' };
@@ -311,14 +342,21 @@ function categoryTagPalette(category: OfferCategory): { bg: string; fg: string; 
 
 function buildOfferDescription(offer: OfferDto): string {
   const parts: string[] = [];
-  if (offer.dataMb && offer.dataMb > 0) {
+  if (offer.dataAllowance) {
+    parts.push(offer.dataAllowance);
+  } else if (offer.dataMb && offer.dataMb > 0) {
     const gb = offer.dataMb >= 1024 ? `${Math.round((offer.dataMb / 1024) * 10) / 10} GB data` : `${offer.dataMb} MB data`;
     parts.push(gb);
   }
-  if (offer.minutes && offer.minutes > 0) {
+  if (offer.socialData) parts.push(offer.socialData);
+  if (offer.minutesAllowance) {
+    parts.push(offer.minutesAllowance);
+  } else if (offer.minutes && offer.minutes > 0) {
     parts.push(`${offer.minutes} min`);
   }
-  parts.push(`Valid for ${offer.validity}`);
+  if (offer.smsAllowance) parts.push(offer.smsAllowance);
+  const val = offer.validityLabel || offer.validity;
+  if (val) parts.push(`Valid for ${val}`);
   return parts.join(' · ');
 }
 
@@ -335,7 +373,19 @@ export function OfferRow({
   selected?: boolean;
   actionLabel?: string;
 }): React.JSX.Element {
-  const opMeta = OPERATORS[offer.operator as OperatorCode] ?? OPERATORS.GP;
+  const opCode = offer.operatorCode || offer.operator || 'GP';
+  const opMeta = OPERATORS[opCode as OperatorCode] ?? {
+    code: opCode,
+    name: opCode,
+    bnName: opCode,
+    shortLabel: opCode,
+    symbolLabel: opCode.slice(0, 2),
+    color: '#00C8FF',
+    softBg: 'rgba(0, 200, 255, 0.14)',
+    prefixes: [],
+    tagline: `${opCode} network`,
+    logo: null,
+  };
   const catStyle = categoryTagPalette(offer.category);
   const subtitle = buildOfferDescription(offer);
 
@@ -344,7 +394,7 @@ export function OfferRow({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected }}
-      accessibilityLabel={`${opMeta.name} ${offer.title}, ${formatBdt(offer.price)}, valid ${offer.validity}`}
+      accessibilityLabel={`${opMeta.name} ${offer.title}, ${formatBdt(offer.price)}, valid ${offer.validityLabel || offer.validity}`}
       style={({ pressed }) => [
         styles.offerRow,
         selected && [
@@ -364,11 +414,17 @@ export function OfferRow({
     >
       {showOperator ? (
         <View style={styles.offerLogoWrap}>
-          <Image
-            source={OPERATOR_LOGOS[opMeta.code]}
-            style={styles.offerLogo}
-            resizeMode="contain"
-          />
+          {OPERATOR_LOGOS[opMeta.code] ? (
+            <Image
+              source={OPERATOR_LOGOS[opMeta.code]}
+              style={styles.offerLogo}
+              resizeMode="contain"
+            />
+          ) : (
+            <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: opMeta.color, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 11 }}>{(opMeta.code || 'OP').slice(0, 2)}</Text>
+            </View>
+          )}
         </View>
       ) : null}
 
@@ -380,7 +436,12 @@ export function OfferRow({
           <View style={[styles.offerTag, { backgroundColor: catStyle.bg }]}>
             <Text style={[styles.offerTagText, { color: catStyle.fg }]}>{catStyle.label}</Text>
           </View>
-          <Text style={styles.offerValidity}>{offer.validity}</Text>
+          {offer.badge ? (
+            <View style={[styles.offerTag, { backgroundColor: 'rgba(245, 158, 11, 0.18)' }]}>
+              <Text style={[styles.offerTagText, { color: '#F59E0B' }]}>{offer.badge}</Text>
+            </View>
+          ) : null}
+          <Text style={styles.offerValidity}>{offer.validityLabel || offer.validity}</Text>
         </View>
 
         <Text style={styles.offerTitle}>{offer.title}</Text>
@@ -391,6 +452,11 @@ export function OfferRow({
 
       <View style={styles.offerRight}>
         <Text style={styles.offerPrice}>{formatBdt(offer.price)}</Text>
+        {offer.regularPrice && offer.regularPrice > offer.price ? (
+          <Text style={{ fontSize: 11, color: colors.textFaint, textDecorationLine: 'line-through' }}>
+            {formatBdt(offer.regularPrice)}
+          </Text>
+        ) : null}
         <Text style={[styles.offerAction, selected && { color: colors.success }]}>
           {actionLabel}
         </Text>

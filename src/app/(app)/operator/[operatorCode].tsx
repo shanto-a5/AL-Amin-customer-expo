@@ -3,6 +3,7 @@ import * as React from 'react';
 import {
   AccessibilityInfo,
   Animated,
+  AppState,
   Image,
   Keyboard,
   Modal,
@@ -36,7 +37,7 @@ import {
   StatusIndicator,
   SummaryRow,
 } from '@/components/ui';
-import type { OfferCategory, OfferDto } from '@/domain/types';
+import type { OfferCategory, OfferDto, OperatorDto } from '@/domain/types';
 import { withSession } from '@/modules/session/route-guard';
 import type { SessionContextValue } from '@/modules/session/session-context';
 import {
@@ -46,6 +47,7 @@ import {
   formatBdt,
   OPERATORS,
   OPERATOR_LIST,
+  OPERATOR_LOGOS,
   radius,
   spacing,
   type,
@@ -55,8 +57,9 @@ import { formatCountdown } from '@/utils/countdown';
 
 const QUICK_AMOUNTS = [50, 100, 200, 500];
 const BD_PHONE_RE = /^01[3-9]\d{8}$/;
+const INTERNATIONAL_PHONE_RE = /^\+?[0-9]{8,15}$/;
 
-function createClientExtRefNum(operator: OperatorCode): string {
+function createClientExtRefNum(operator: string): string {
   const ts = Date.now().toString(36).toUpperCase();
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `EXT-${operator}-${ts}-${rand}`;
@@ -64,9 +67,44 @@ function createClientExtRefNum(operator: OperatorCode): string {
 
 function OperatorHubScreen({ session }: { session: SessionContextValue }): React.JSX.Element {
   const params = useLocalSearchParams<{ operatorCode?: string; offerId?: string }>();
-  const rawOp = (params.operatorCode ?? 'GP').toUpperCase() as OperatorCode;
-  const activeOpCode: OperatorCode = OPERATORS[rawOp] ? rawOp : 'GP';
-  const operator = OPERATORS[activeOpCode];
+  const rawOp = (params.operatorCode ?? 'GP').toUpperCase();
+
+  const [operatorDoc, setOperatorDoc] = React.useState<OperatorDto | null>(null);
+
+  React.useEffect(() => {
+    let mounted = true;
+    vantaApi
+      .operators()
+      .then((res) => {
+        if (!mounted) return;
+        const found = res.operators.find((o) => o.code.toUpperCase() === rawOp);
+        if (found) setOperatorDoc(found);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [rawOp]);
+
+  const activeOpCode = rawOp;
+  const builtinOp = OPERATORS[rawOp as OperatorCode];
+  const operator = React.useMemo(() => {
+    return {
+      code: rawOp,
+      name: operatorDoc?.name || builtinOp?.name || rawOp,
+      bnName: builtinOp?.bnName || operatorDoc?.name || rawOp,
+      shortLabel: rawOp,
+      symbolLabel: rawOp.slice(0, 2),
+      color: operatorDoc?.brandColor || builtinOp?.color || '#00C8FF',
+      softBg: `${operatorDoc?.brandColor || builtinOp?.color || '#00C8FF'}22`,
+      prefixes: operatorDoc?.prefixes || builtinOp?.prefixes || [],
+      tagline: operatorDoc?.region ? `${operatorDoc.region} Network` : (builtinOp?.tagline || `${rawOp} network`),
+      logo: operatorDoc?.logoUrl ? { uri: operatorDoc.logoUrl } : (builtinOp?.logo || OPERATOR_LOGOS.GP),
+      region: operatorDoc?.region || 'BD',
+    };
+  }, [rawOp, operatorDoc, builtinOp]);
+
+  const isBd = (operator.region || 'BD').toUpperCase() === 'BD';
 
   const [targetPhone, setTargetPhone] = React.useState('');
   const [phoneFocused, setPhoneFocused] = React.useState(false);
@@ -120,6 +158,30 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
     }, 1000);
     return () => clearInterval(timer);
   }, [receipt, isWaitingAdmin, session]);
+
+  // Resync on app foreground / wake
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setNowMs(Date.now());
+        void session.refresh();
+        if (receipt && isWaitingAdmin) {
+          vantaApi.transactions({ limit: 8 }).then((res) => {
+            const matched = res.transactions.find((t) => t.trxId === receipt.trxId || t.extRefNum === receipt.extRefNum);
+            if (matched && matched.status !== 'PENDING_DEBIT' && matched.status !== 'PROCESSING') {
+              setReceipt((prev) => prev ? {
+                ...prev,
+                status: matched.status,
+                balanceAfter: matched.metadata?.balanceAfter ?? prev.balanceAfter,
+                transaction: { ...prev.transaction, status: matched.status },
+              } : null);
+            }
+          }).catch(() => {});
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [receipt, isWaitingAdmin, session]);
   const [receiptScale] = React.useState(() => new Animated.Value(1));
 
   const userBalance = session.user?.balance ?? 0;
@@ -170,6 +232,7 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
   const prefixDiffersFromSelected =
     targetPhone.length >= 3 && detectedOp !== null && detectedOp !== activeOpCode;
   const prefixMismatch = prefixDiffersFromSelected && !mnpOverride;
+  const isBdNumberOnNonBdOp = !isBd && BD_PHONE_RE.test(targetPhone.trim());
 
   const filteredOffers = React.useMemo(() => {
     if (categoryFilter === 'ALL') return offers;
@@ -190,17 +253,27 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
   const handleProceedToPin = () => {
     setFormError(null);
     const cleanPhone = targetPhone.trim();
+    const isBd = (operator.region || 'BD').toUpperCase() === 'BD';
 
-    if (!BD_PHONE_RE.test(cleanPhone)) {
-      setFormError(
-        'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (01XXXXXXXXX) · Enter a valid 11-digit BD mobile number.',
-      );
-      return;
+    if (isBd && !mnpOverride) {
+      if (!BD_PHONE_RE.test(cleanPhone)) {
+        setFormError(
+          'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (01XXXXXXXXX) · Enter a valid 11-digit BD mobile number.',
+        );
+        return;
+      }
+    } else {
+      if (!INTERNATIONAL_PHONE_RE.test(cleanPhone.replace(/[\s-]/g, ''))) {
+        setFormError(
+          'সঠিক ৮-১৫ ডিজিটের প্রাপক মোবাইল নম্বর দিন · Enter a valid recipient mobile number (8-15 digits).',
+        );
+        return;
+      }
     }
 
-    if (prefixMismatch) {
+    if (isBd && prefixMismatch) {
       setFormError(
-        `This number uses a ${OPERATORS[detectedOp!].name} prefix (${cleanPhone.slice(0, 3)}). Toggle "Manual Operator Override (MNP)" below to route it to ${operator.name}, or switch to ${OPERATORS[detectedOp!].name}.`,
+        `This number uses a ${OPERATORS[detectedOp!]?.name || detectedOp} prefix (${cleanPhone.slice(0, 3)}). Toggle "Manual Operator Override (MNP)" below to route it to ${operator.name}, or switch to ${OPERATORS[detectedOp!]?.name || detectedOp}.`,
       );
       return;
     }
@@ -332,7 +405,13 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
       {/* Restrained Selected Operator Header Row */}
       <View style={styles.operatorIdentityRow}>
         <View style={[styles.operatorSymbol, { backgroundColor: operator.softBg }]}>
-          <Image source={operator.logo} style={styles.operatorLogoImg} resizeMode="contain" />
+          {operator.logo ? (
+            <Image source={operator.logo} style={styles.operatorLogoImg} resizeMode="contain" />
+          ) : (
+            <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: operator.color, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16 }}>{operator.code.slice(0, 2)}</Text>
+            </View>
+          )}
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.operatorIdentityTitle}>
@@ -411,11 +490,12 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
             <TextInput
               value={targetPhone}
               onChangeText={(v) => {
-                const digits = v.replace(/\D/g, '').slice(0, 11);
-                setTargetPhone(digits);
+                const maxLen = isBd ? 11 : 16;
+                const clean = isBd ? v.replace(/\D/g, '').slice(0, maxLen) : v.replace(/[^\d+]/g, '').slice(0, maxLen);
+                setTargetPhone(clean);
                 setFormError(null);
-                const autoOp = detectOperatorFromPhone(digits);
-                if (digits.length >= 3 && autoOp && autoOp !== activeOpCode && !mnpOverride) {
+                const autoOp = isBd ? detectOperatorFromPhone(clean) : null;
+                if (isBd && clean.length >= 3 && autoOp && autoOp !== activeOpCode && !mnpOverride) {
                   // Auto-route to detected operator unless MNP override is enabled
                   router.replace({
                     pathname: '/operator/[operatorCode]',
@@ -425,11 +505,11 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
               }}
               onFocus={() => setPhoneFocused(true)}
               onBlur={() => setPhoneFocused(false)}
-              placeholder={`${operator.prefixes[0]}XXXXXXXX`}
+              placeholder={isBd ? `${operator.prefixes[0] || '017'}XXXXXXXX` : '8-15 digits recipient number'}
               placeholderTextColor={colors.textFaint}
               keyboardType="phone-pad"
-              maxLength={11}
-              accessibilityLabel="Recipient 11-digit mobile number"
+              maxLength={isBd ? 11 : 16}
+              accessibilityLabel="Recipient mobile number"
               style={styles.phoneInput}
             />
           </View>
@@ -447,6 +527,15 @@ function OperatorHubScreen({ session }: { session: SessionContextValue }): React
             </Pressable>
           ) : null}
         </View>
+
+        {isBdNumberOnNonBdOp ? (
+          <View style={styles.regionWarningBox}>
+            <AppIcon name="warning" size={14} color="#D97706" />
+            <Text style={styles.regionWarningText}>
+              This looks like a Bangladesh mobile number. Double-check your selected operator.
+            </Text>
+          </View>
+        ) : null}
 
         {/* Manual Operator Override (MNP) Toggle Card */}
         <View style={[styles.mnpCard, mnpOverride && styles.mnpCardActive]}>
@@ -1276,6 +1365,26 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#000000',
+  },
+
+  regionWarningBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  regionWarningText: {
+    fontFamily: baseFontFamily,
+    fontSize: 12,
+    color: '#D97706',
+    flex: 1,
+    fontWeight: '500',
   },
 
   offersSection: {

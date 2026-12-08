@@ -16,27 +16,31 @@ import {
   Screen,
   SectionHeader,
 } from '@/components/ui';
-import type { OfferCategory, OfferDto } from '@/domain/types';
+import type { OfferCategory, OfferDto, OperatorDto } from '@/domain/types';
 import { withSession, type ProtectedRoute } from '@/modules/session/route-guard';
 import {
   baseFontFamily,
   colors,
   OPERATOR_LIST,
   spacing,
-  type OperatorCode,
 } from '@/theme/tokens';
 
 function OffersExplorerScreen(): React.JSX.Element {
   const [offers, setOffers] = React.useState<OfferDto[]>([]);
+  const [operators, setOperators] = React.useState<OperatorDto[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
-  const [operatorFilter, setOperatorFilter] = React.useState<'ALL' | OperatorCode>('ALL');
+  const [operatorFilter, setOperatorFilter] = React.useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = React.useState<'ALL' | OfferCategory>('ALL');
 
-  const loadOffers = React.useCallback(async () => {
+  const loadData = React.useCallback(async () => {
     try {
-      const res = await vantaApi.offers();
-      setOffers(res.offers);
+      const [offRes, opsRes] = await Promise.all([
+        vantaApi.offers().catch(() => ({ offers: [] })),
+        vantaApi.operators().catch(() => ({ operators: [] })),
+      ]);
+      setOffers(offRes.offers);
+      setOperators(opsRes.operators);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -44,12 +48,13 @@ function OffersExplorerScreen(): React.JSX.Element {
   }, []);
 
   React.useEffect(() => {
-    void loadOffers();
-  }, [loadOffers]);
+    void loadData();
+  }, [loadData]);
 
   const filtered = React.useMemo(() => {
     return offers.filter((o) => {
-      if (operatorFilter !== 'ALL' && o.operator !== operatorFilter) return false;
+      const opCode = o.operatorCode || o.operator;
+      if (operatorFilter !== 'ALL' && opCode.toUpperCase() !== operatorFilter.toUpperCase()) return false;
       if (categoryFilter !== 'ALL' && o.category !== categoryFilter) return false;
       return true;
     });
@@ -62,6 +67,21 @@ function OffersExplorerScreen(): React.JSX.Element {
     setCategoryFilter('ALL');
   }, []);
 
+  const operatorTabs = React.useMemo(() => {
+    const list = operators.length > 0
+      ? operators.filter((o) => o.isActive).map((op) => ({
+          key: op.code,
+          label: op.name,
+          accentColor: op.brandColor,
+        }))
+      : OPERATOR_LIST.map((op) => ({
+          key: op.code,
+          label: op.name,
+          accentColor: op.color,
+        }));
+    return [{ key: 'ALL', label: 'All operators' }, ...list];
+  }, [operators]);
+
   return (
     <Screen
       padded
@@ -70,7 +90,7 @@ function OffersExplorerScreen(): React.JSX.Element {
           refreshing={refreshing}
           onRefresh={() => {
             setRefreshing(true);
-            void loadOffers();
+            void loadData();
           }}
           tintColor={colors.primary}
         />
@@ -86,16 +106,9 @@ function OffersExplorerScreen(): React.JSX.Element {
       <View style={styles.filterGroup}>
         <Text style={styles.filterGroupLabel}>Operator</Text>
         <FilterTabs
-          tabs={[
-            { key: 'ALL', label: 'All operators' },
-            ...OPERATOR_LIST.map((op) => ({
-              key: op.code,
-              label: op.name,
-              accentColor: op.color,
-            })),
-          ]}
+          tabs={operatorTabs}
           active={operatorFilter}
-          onChange={(k) => setOperatorFilter(k as 'ALL' | OperatorCode)}
+          onChange={(k) => setOperatorFilter(k)}
         />
       </View>
 
@@ -108,6 +121,9 @@ function OffersExplorerScreen(): React.JSX.Element {
             { key: 'COMBO', label: 'Combo · কম্বো' },
             { key: 'INTERNET', label: 'Internet · ইন্টারনেট' },
             { key: 'MINUTES', label: 'Minutes · মিনিট' },
+            { key: 'SMS', label: 'SMS · এসএমএস' },
+            { key: 'DRIVE', label: 'Drive · ড্রাইভ' },
+            { key: 'SPECIAL', label: 'Special · স্পেশাল' },
           ]}
           active={categoryFilter}
           onChange={(k) => setCategoryFilter(k as 'ALL' | OfferCategory)}

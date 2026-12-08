@@ -10,12 +10,14 @@ import type { User } from '@/domain/types';
 import { notificationService } from '@/services/notification-service';
 
 const FCM_FID_STORAGE_KEY = '@allpay_fcm_fid';
+const FCM_TOKEN_STORAGE_KEY = '@allpay_fcm_token';
 const APP_PACKAGE = 'com.allpaybd.app';
 const APP_TYPE = 'customer';
 
 let messagingInstance: Messaging | null = null;
 let isInitialized = false;
 let currentRegisteredFid: string | null = null;
+let currentRegisteredToken: string | null = null;
 let currentUser: User | null = null;
 
 // Safe lazy import of @react-native-firebase/messaging to guard against web or environments without native modules
@@ -53,17 +55,26 @@ function getMessagingInstance(): Messaging | null {
   return messagingInstance;
 }
 
-// Register background message handler at top-level module evaluation
-const messaging = getMessagingInstance();
-if (messaging) {
+/**
+ * Register top-level background notification handler for headless Android tasks.
+ * Executed at module evaluation time and called on app startup.
+ */
+export function registerBackgroundHandler(): void {
+  if (!isNativeFirebaseSupported()) return;
+  const messaging = getMessagingInstance();
+  if (!messaging) return;
+
   try {
     messaging.setBackgroundMessageHandler(async (remoteMessage: RemoteMessage) => {
-      console.log('[FCM] Background message received:', remoteMessage.messageId);
+      console.log('[FCM] Headless background message received:', remoteMessage.messageId);
     });
   } catch (err) {
     console.warn('[FCM] Failed to set background message handler:', err);
   }
 }
+
+// Ensure background message handler is registered at top-level module load
+registerBackgroundHandler();
 
 /**
  * Request notification permissions (including Android 13+ POST_NOTIFICATIONS).
@@ -107,33 +118,59 @@ export async function requestNotificationPermission(): Promise<boolean> {
 }
 
 /**
- * Transmit the current Firebase Installation ID (FID) to the backend.
+ * Transmit current Firebase Installation ID (FID) and FCM Registration Token to the backend.
  */
-async function syncFidToBackend(fid: string, user: User | null): Promise<void> {
-  if (!user || !fid) return;
+async function syncTokensToBackend(
+  tokens: { fid?: string | null; fcmToken?: string | null },
+  user: User | null,
+): Promise<void> {
+  if (!user) return;
+
+  const fid =
+    tokens.fid ||
+    currentRegisteredFid ||
+    (await AsyncStorage.getItem(FCM_FID_STORAGE_KEY).catch(() => null));
+  const fcmToken =
+    tokens.fcmToken ||
+    currentRegisteredToken ||
+    (await AsyncStorage.getItem(FCM_TOKEN_STORAGE_KEY).catch(() => null));
+
+  if (!fid && !fcmToken) return;
 
   const previousFid = await AsyncStorage.getItem(FCM_FID_STORAGE_KEY).catch(() => null);
   const deviceModel = `${Device.manufacturer || ''} ${Device.modelName || ''}`.trim();
 
   try {
     await vantaApi.registerFcm({
-      fid,
+      fid: fid || fcmToken || '',
+      fcmToken: fcmToken || null,
       previousFid: previousFid !== fid ? previousFid : null,
       platform: Platform.OS === 'ios' ? 'ios' : 'android',
       appPackage: APP_PACKAGE,
       appType: APP_TYPE,
       deviceModel: deviceModel || 'Android Device',
     });
-    await AsyncStorage.setItem(FCM_FID_STORAGE_KEY, fid);
-    currentRegisteredFid = fid;
-    console.log('[FCM] FID successfully synchronized with backend:', fid);
+
+    if (fid) {
+      await AsyncStorage.setItem(FCM_FID_STORAGE_KEY, fid);
+      currentRegisteredFid = fid;
+    }
+    if (fcmToken) {
+      await AsyncStorage.setItem(FCM_TOKEN_STORAGE_KEY, fcmToken);
+      currentRegisteredToken = fcmToken;
+    }
+
+    console.log('[FCM] Device registration synchronized with backend:', {
+      fid,
+      hasToken: Boolean(fcmToken),
+    });
   } catch (error) {
-    console.warn('[FCM] Failed to register FID with backend:', error);
+    console.warn('[FCM] Failed to register tokens with backend:', error);
   }
 }
 
 /**
- * Initialize FCM, FID registration, and message listeners for the customer app.
+ * Initialize FCM, FID + Token registration, and message listeners for the customer app.
  */
 export function initFcmManager(): () => void {
   if (isInitialized || !isNativeFirebaseSupported()) {
@@ -155,20 +192,29 @@ export function initFcmManager(): () => void {
       console.log('[FCM] Notification permissions not granted');
     }
 
-    // 2. Listen for FID registration events (modern Firebase FID API)
+    // 2. Register device for remote messages
+    if (typeof messagingInst.registerDeviceForRemoteMessages === 'function') {
+      try {
+        await messagingInst.registerDeviceForRemoteMessages();
+        console.log('[FCM] Registered device for remote messages');
+      } catch (regErr) {
+        console.warn('[FCM] registerDeviceForRemoteMessages warning:', regErr);
+      }
+    }
+
+    // 3. Listen for FID registration events (Firebase FID API)
     try {
       const unsubRegistered = messagingInst.onRegistered(async (fid: string) => {
         console.log('[FCM] onRegistered FID event received:', fid);
         currentRegisteredFid = fid;
         if (currentUser) {
-          await syncFidToBackend(fid, currentUser);
+          await syncTokensToBackend({ fid }, currentUser);
         } else {
           await AsyncStorage.setItem(FCM_FID_STORAGE_KEY, fid);
         }
       });
       unsubscribers.push(unsubRegistered);
 
-      // Trigger/ensure registration
       await messagingInst.register().catch((err: unknown) => {
         console.warn('[FCM] messaging.register() warning:', err);
       });
@@ -176,7 +222,39 @@ export function initFcmManager(): () => void {
       console.warn('[FCM] onRegistered listener failed to attach:', err);
     }
 
-    // 3. Foreground message listener
+    // 4. Capture standard FCM Registration Token via getToken()
+    try {
+      const fcmToken = await messagingInst.getToken();
+      if (fcmToken) {
+        console.log('[FCM] Standard FCM token acquired:', fcmToken.slice(0, 16) + '...');
+        currentRegisteredToken = fcmToken;
+        if (currentUser) {
+          await syncTokensToBackend({ fcmToken }, currentUser);
+        } else {
+          await AsyncStorage.setItem(FCM_TOKEN_STORAGE_KEY, fcmToken);
+        }
+      }
+    } catch (tokenErr) {
+      console.warn('[FCM] getToken() failed:', tokenErr);
+    }
+
+    // 5. Listen for FCM token refresh events
+    try {
+      const unsubTokenRefresh = messagingInst.onTokenRefresh(async (newToken: string) => {
+        console.log('[FCM] onTokenRefresh event received:', newToken.slice(0, 16) + '...');
+        currentRegisteredToken = newToken;
+        if (currentUser) {
+          await syncTokensToBackend({ fcmToken: newToken }, currentUser);
+        } else {
+          await AsyncStorage.setItem(FCM_TOKEN_STORAGE_KEY, newToken);
+        }
+      });
+      unsubscribers.push(unsubTokenRefresh);
+    } catch (refreshErr) {
+      console.warn('[FCM] onTokenRefresh listener failed to attach:', refreshErr);
+    }
+
+    // 6. Foreground message listener (in-app alerts)
     try {
       const unsubMessage = messagingInst.onMessage(async (remoteMessage: RemoteMessage) => {
         console.log('[FCM] Foreground notification received:', remoteMessage.notification?.title);
@@ -204,7 +282,7 @@ export function initFcmManager(): () => void {
       console.warn('[FCM] onMessage listener failed to attach:', err);
     }
 
-    // 4. Background notification tap (app in background)
+    // 7. Background notification tap (app resumed from background)
     try {
       const unsubOpened = messagingInst.onNotificationOpenedApp((remoteMessage: RemoteMessage) => {
         console.log('[FCM] App opened from background notification:', remoteMessage.data);
@@ -218,7 +296,7 @@ export function initFcmManager(): () => void {
       console.warn('[FCM] onNotificationOpenedApp listener failed to attach:', err);
     }
 
-    // 5. Cold boot notification tap (app was quit)
+    // 8. Cold boot notification tap (app launched from killed state)
     try {
       const initialMessage = await messagingInst.getInitialNotification();
       if (initialMessage) {
@@ -251,13 +329,15 @@ export async function setFcmUser(user: User | null): Promise<void> {
   currentUser = user;
   if (!user) return;
 
-  let fid = currentRegisteredFid;
-  if (!fid) {
-    fid = await AsyncStorage.getItem(FCM_FID_STORAGE_KEY).catch(() => null);
-  }
+  const fid =
+    currentRegisteredFid ||
+    (await AsyncStorage.getItem(FCM_FID_STORAGE_KEY).catch(() => null));
+  const fcmToken =
+    currentRegisteredToken ||
+    (await AsyncStorage.getItem(FCM_TOKEN_STORAGE_KEY).catch(() => null));
 
-  if (fid) {
-    await syncFidToBackend(fid, user);
+  if (fid || fcmToken) {
+    await syncTokensToBackend({ fid, fcmToken }, user);
   }
 }
 
@@ -265,21 +345,31 @@ export async function setFcmUser(user: User | null): Promise<void> {
  * Handle unregistration on logout.
  */
 export async function unregisterFcmOnLogout(): Promise<void> {
-  const fid = currentRegisteredFid || (await AsyncStorage.getItem(FCM_FID_STORAGE_KEY).catch(() => null));
+  const fid =
+    currentRegisteredFid ||
+    (await AsyncStorage.getItem(FCM_FID_STORAGE_KEY).catch(() => null));
+  const fcmToken =
+    currentRegisteredToken ||
+    (await AsyncStorage.getItem(FCM_TOKEN_STORAGE_KEY).catch(() => null));
   currentUser = null;
 
   try {
-    if (fid) {
-      await vantaApi.unregisterFcm(fid).catch(() => null);
+    if (fid || fcmToken) {
+      await vantaApi.unregisterFcm(fid || fcmToken || '').catch(() => null);
     }
     const messagingInst = getMessagingInstance();
     if (messagingInst) {
+      if (typeof messagingInst.deleteToken === 'function') {
+        await messagingInst.deleteToken().catch(() => null);
+      }
       await messagingInst.unregister().catch(() => null);
     }
   } catch (error) {
     console.warn('[FCM] Unregister on logout failed:', error);
   } finally {
     currentRegisteredFid = null;
+    currentRegisteredToken = null;
     await AsyncStorage.removeItem(FCM_FID_STORAGE_KEY).catch(() => null);
+    await AsyncStorage.removeItem(FCM_TOKEN_STORAGE_KEY).catch(() => null);
   }
 }
