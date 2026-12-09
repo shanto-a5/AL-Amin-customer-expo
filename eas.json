@@ -28,6 +28,15 @@
       "env": {
         "EXPO_PUBLIC_API_BASE_URL": "https://al-amin-backend-allpaybd.onrender.com"
       }
+    },
+    "apk-release": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://al-amin-backend-allpaybd.onrender.com"
+      }
     }
   },
   "submit": {

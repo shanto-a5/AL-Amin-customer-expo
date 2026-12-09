@@ -38,6 +38,16 @@
           "imageWidth": 200
         }
       ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": false,
+            "useLegacyPackaging": true
+          }
+        }
+      ],
       "@react-native-firebase/app",
       [
         "@react-native-firebase/messaging",
@@ -56,6 +66,9 @@
         "asyncRoutes": {
           "web": true
         }
+      },
+      "eas": {
+        "projectId": "335a78ba-4073-4f65-acc7-5f3ac02980ec"
       }
     }
   }
